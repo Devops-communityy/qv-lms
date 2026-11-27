@@ -1,0 +1,78 @@
+name: Upstream release check
+
+# Weekly: compare frappe/lms stable release tags with the tag qv-stable is pinned to
+# (.qv/UPSTREAM_PIN) and open one issue per newer release.
+# NOTE: scheduled workflows only run from the repository's DEFAULT branch, so qv-stable
+# must be the default branch of Devops-communityy/qv-lms.
+
+on:
+  schedule:
+    - cron: "0 4 * * 1" # Mondays 04:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check:
+    if: github.repository == 'Devops-communityy/qv-lms'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .qv
+
+      - name: Find newer upstream releases and open issues
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM: frappe/lms
+        run: |
+          set -euo pipefail
+          pinned="$(tr -d '[:space:]' < .qv/UPSTREAM_PIN)"
+          echo "Pinned: $pinned"
+
+          gh label create upstream-release --color 1D76DB \
+            --description "New frappe/lms release available" 2>/dev/null || true
+
+          # Published, non-draft, non-prerelease releases with vX.Y.Z tags.
+          gh api --paginate "repos/$UPSTREAM/releases?per_page=100" \
+            --jq '.[] | select(.draft|not) | select(.prerelease|not) | .tag_name' \
+            | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -uV > tags.txt
+
+          # Tags strictly newer than the pin (version sort).
+          newer="$( (cat tags.txt; echo "$pinned") | sort -uV | awk -v p="$pinned" 'f; $0==p {f=1}')"
+          if [ -z "$newer" ]; then
+            echo "Up to date with $UPSTREAM ($pinned)."
+            exit 0
+          fi
+
+          for tag in $newer; do
+            title="Upstream LMS release $tag available (pinned: $pinned)"
+            if gh issue list --repo "$GITHUB_REPOSITORY" --state all --label upstream-release \
+                 --limit 500 --json title --jq '.[].title' | grep -Fq "LMS release $tag available"; then
+              echo "Issue for $tag already exists, skipping."
+              continue
+            fi
+            pinned_major="${pinned%%.*}"; tag_major="${tag%%.*}"
+            major_note=""
+            if [ "$pinned_major" != "$tag_major" ]; then
+              major_note=$'\n> ⚠️ **Major version change** ('"$pinned_major → $tag_major"'). Frappe and payments must move to the matching major too. Check `[tool.bench.frappe-dependencies]` in the new pyproject.toml.\n'
+            fi
+            body="$(cat <<EOF
+          A new stable **frappe/lms** release is available.
+
+          | | |
+          |---|---|
+          | New tag | \`$tag\` |
+          | Currently pinned | \`$pinned\` |
+          | Changelog | https://github.com/$UPSTREAM/releases/tag/$tag |
+          | Diff | https://github.com/$UPSTREAM/compare/$pinned...$tag |
+          | Frappe compat | https://github.com/$UPSTREAM/blob/$tag/pyproject.toml |
+          $major_note
+          Follow [SYNC.md](../blob/qv-stable/SYNC.md) to upgrade.
+          EOF
+          )"
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" \
+              --label upstream-release --body "$body"
+          done
