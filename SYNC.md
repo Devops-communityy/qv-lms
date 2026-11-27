@@ -100,7 +100,8 @@ migrate if the schema changed (`bench --site … restore …`).
 ## One-time fork setup
 
 ```bash
-gh repo fork frappe/lms --org Devops-communityy --fork-name qv-lms --clone=false
+# Devops-communityy is a GitHub *user* account (not an org), so run this logged in as it, without --org
+gh repo fork frappe/lms --fork-name qv-lms --clone=false
 gh repo clone Devops-communityy/qv-lms && cd qv-lms
 git remote add upstream https://github.com/frappe/lms.git   # gh may already have added it
 git fetch upstream --tags
